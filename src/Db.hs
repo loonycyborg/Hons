@@ -200,7 +200,8 @@ selectImplicitDeps conn nid = do
     runBeamSqlite conn do
         runSelectReturningList $
             select do
-                implicit <- filter_ (\n -> val_ (NodeId nid) ==. n.source) $ all_ nodeMetaData.implicit_deps
+                implicit <- all_ nodeMetaData.implicit_deps
+                guard_ (val_ (NodeId nid) ==. implicit.source)
                 ni <- all_ nodeMetaData.nodes
                 guard_ (references_ implicit.implicit_dep ni)
                 return ((implicit.implicit_dep_target_type, implicit.implicit_dep_target_name), (ni.nodeType, ni.name))
