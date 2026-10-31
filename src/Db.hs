@@ -137,9 +137,10 @@ getNodeInfo conn nodeType name = do
     r <- runBeamSqlite conn do
         runSelectReturningList $
             select do
-                limit_ 1 $ orderBy_ (desc_ . (.generation)) $
-                    filter_ (\n -> val_ name ==. n.name &&. val_ nodeType ==. n.nodeType) $
-                    all_ nodeMetaData.nodes
+                limit_ 1 $ orderBy_ (desc_ . (.generation)) do
+                    node <- all_ nodeMetaData.nodes
+                    guard_ (val_ name ==. node.name &&. val_ nodeType ==. node.nodeType)
+                    return node
     return case r of
         [n] -> Just n
         []   -> Nothing
