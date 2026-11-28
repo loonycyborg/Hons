@@ -33,7 +33,7 @@ library
 
   build-depends:
     aeson,
-    deriving-aeson,
+    deriving-aeson >= 0.2.7,
     algebraic-graphs >=0.7,
     async,
     base,
