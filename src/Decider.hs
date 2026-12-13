@@ -12,6 +12,7 @@ import qualified Data.Text as T
 import qualified Data.ByteString as B
 import Data.ByteString.Short (fromShort)
 import qualified Data.HashMap.Strict as HM
+import qualified Data.HashSet as HS
 import System.OsPath
 import System.File.OsPath ( readFile' )
 import System.Directory.OsPath (doesFileExist)
@@ -104,8 +105,8 @@ decideNode context node result = do
     (prevMetaData, newMetadata) <- syncDb context node result
     return $ fromMaybe Changed $ nodeChanged <$> prevMetaData <*> Just newMetadata
 
-needsRebuild :: DeciderContext -> Node -> [B.ByteString] -> IO Bool
-needsRebuild decider node task_signature = do
+needsRebuild :: DeciderContext -> Node -> [Node] -> [B.ByteString] -> IO Bool
+needsRebuild decider node sources task_signature = do
     exists <- case node of
         FsNode path -> doesFileExist path
         _           -> return True
@@ -113,11 +114,17 @@ needsRebuild decider node task_signature = do
     let prevResult    = fromMaybe False $ (.task_status)    =<< prevNode
     let prevSignature =                   (.task_signature) =<< prevNode
     let signature     = hashSignature task_signature
-    return $ not prevResult || not exists || signature /= prevSignature
+    Just nis <- sequence <$> mapM (getNodeInfoCached decider) sources
+    obsolete_deps <- maybe (pure HS.empty) (\n -> findObsoleteDependencies decider.conn n nis) prevNode
+    return $ not prevResult || not exists || signature /= prevSignature || not (null obsolete_deps)
 
-wasRebuilt :: DeciderContext -> Node -> Bool -> Maybe B.ByteString -> [B.ByteString] -> IO Ruling
-wasRebuilt context node status result signature = do
-    decideNode context node (Just $ TaskMetaData status result $ hashSignature signature)
+wasRebuilt :: DeciderContext -> Node -> [Node] -> Bool -> Maybe B.ByteString -> [B.ByteString] -> IO Ruling
+wasRebuilt context node sources status result signature = do
+    ruling <- decideNode context node (Just $ TaskMetaData status result $ hashSignature signature)
+    Just nis <- sequence <$> mapM (getNodeInfoCached context) sources
+    Just ni <- getNodeInfoCached context node
+    insertDependencies context.conn ni nis
+    return ruling
 
 syncDb :: DeciderContext -> Node -> Maybe TaskMetaData -> IO (Maybe MetaData, MetaData)
 syncDb context node task_metadata = do

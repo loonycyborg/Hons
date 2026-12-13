@@ -9,6 +9,7 @@
            , QuasiQuotes
            , TemplateHaskellQuotes
            , TypeFamilies
+           , DuplicateRecordFields
 #-}
 module Db where
 import qualified Data.ByteString as B
@@ -23,6 +24,7 @@ import Database.SQLite.Simple
 import Database.SQLite.Simple.QQ
 import Language.Haskell.TH (Extension(DeriveAnyClass))
 import Data.Int (Int32, Int64)
+import qualified Data.HashSet as HS
 import qualified Data.Text as T
 import System.Directory (removeFile, doesFileExist)
 import Control.Monad (when)
@@ -65,9 +67,22 @@ instance Table ImplicitDepsT where
 
 type ImplicitDeps = ImplicitDepsT Identity
 
+data DependenciesT f =
+    Dependencies
+    { target                   :: PrimaryKey NodesT f
+    , source                   :: PrimaryKey NodesT f
+    } deriving (Generic, Beamable)
+
+instance Table DependenciesT where
+    data PrimaryKey DependenciesT f = DependenciesKey (PrimaryKey NodesT f) (PrimaryKey NodesT f) deriving (Generic, Beamable)
+    primaryKey = DependenciesKey <$> (.target) <*> (.source)
+
+type Dependencies = DependenciesT Identity
+
 data NodeMetaData f = NodeMetaData
     { nodes         :: f (TableEntity NodesT)
-    , implicit_deps :: f (TableEntity ImplicitDepsT) }
+    , implicit_deps :: f (TableEntity ImplicitDepsT)
+    , dependencies  :: f (TableEntity DependenciesT) }
       deriving (Generic, Database Sqlite)
 
 nodeMetaDataChecked :: CheckedDatabaseSettings Sqlite NodeMetaData
@@ -102,12 +117,23 @@ setupSchema conn = do
         )
     |]
 
+    execute_ conn [sql|
+        create table if not exists dependencies(
+            target__id INTEGER NOT NULL REFERENCES nodes(id),
+            source__id INTEGER NOT NULL REFERENCES nodes(id),
+            PRIMARY KEY (target__id, source__id)
+        ) WITHOUT ROWID
+    |]
+
     execute_ conn "create index if not exists node_identity_index on nodes (type, name)"
     execute_ conn "create unique index if not exists node_archive_index on nodes (generation, type, name)"
     execute_ conn "create index if not exists node_persistent_index on nodes (persistent_id)"
 
     execute_ conn "create index if not exists impdep_sources on implicit_deps (source__id)"
     execute_ conn "create unique index if not exists impdeps on implicit_deps (source__id, implicit_dep_target_type, implicit_dep_target_name, implicit_dep__id)"
+
+    execute_ conn "create index if not exists target_dep_index on dependencies (target__id)"
+    execute_ conn "create index if not exists source_dep_index on dependencies (source__id)"
 
     runBeamSqlite conn do
         result <- verifySchema migrationBackend nodeMetaDataChecked
@@ -206,3 +232,22 @@ selectImplicitDeps conn nid = do
                 ni <- all_ nodeMetaData.nodes
                 guard_ (references_ implicit.implicit_dep ni)
                 return ((implicit.implicit_dep_target_type, implicit.implicit_dep_target_name), (ni.nodeType, ni.name))
+
+insertDependencies :: Connection -> Nodes -> [Nodes] -> IO ()
+insertDependencies conn ni snis =
+    runBeamSqlite conn do
+        runDelete do
+            delete nodeMetaData.dependencies \(Dependencies (NodeId nid) _) -> nid ==. val_ ni.nodeId
+        runInsert do
+            insert nodeMetaData.dependencies do
+                insertValues $ map (Dependencies (NodeId ni.nodeId) . NodeId . (.nodeId)) snis
+
+findObsoleteDependencies :: Connection -> Nodes -> [Nodes] -> IO (HS.HashSet Int32)
+findObsoleteDependencies conn ni snis = if null snis then pure HS.empty else do
+    prev_deps <- runBeamSqlite conn do
+        runSelectReturningList do
+            select do
+                Dependencies (NodeId target) (NodeId source) <- all_ nodeMetaData.dependencies
+                guard_ $ target ==. val_ ni.nodeId
+                return source
+    return $ HS.fromList (fmap (.nodeId) snis) `HS.difference` HS.fromList prev_deps

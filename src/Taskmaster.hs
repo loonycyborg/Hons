@@ -116,12 +116,12 @@ build settings ruleset env goal = withDeciderContext "honsign.sqlite" \decider -
                         Just t  -> do
                             let sources_changed = mconcat $ map (.changed) done
                             signature <- signTask source_env t
-                            needs_rebuild <- if null t.sources then return True else needsRebuild decider node signature
+                            needs_rebuild <- if null t.sources then return True else needsRebuild decider node (map (.target) done) signature
                             case (sources_changed, needs_rebuild || settings.alwaysMake) of
                                 (Unchanged, False) -> do
                                     implicit <- reuseImplicitDeps decider node
                                     returnUpToDate source_env implicit
-                                _ | null t.sources -> buildNodeTask t source_env signature
+                                _ | null t.sources -> buildNodeTask t done source_env signature
                                 _                  -> Pending node . Just <$> async do
                                     new_var <- newEmptyMVar
                                     cached_var <- atomicModifyIORef' task_cache \cache ->
@@ -130,17 +130,18 @@ build settings ruleset env goal = withDeciderContext "honsign.sqlite" \decider -
                                             Nothing -> (HM.insert t new_var cache, new_var)
                                     var <- if new_var == cached_var then do
                                         status <- parallel_limiter do
-                                            buildNodeTask t source_env signature
+                                            buildNodeTask t done source_env signature
                                         putMVar new_var status
                                         return new_var
                                     else
                                         return cached_var
                                     readMVar var
-                buildNodeTask t source_env signature = do
+                buildNodeTask t s source_env signature = do
+                    let srcs = map (.target) s
                     handleTaskFailure =<< case t of
                         Task {}      -> do
                             (result, result_env) <- executeTask source_env t
-                            changed <- wasRebuilt decider node result Nothing signature
+                            changed <- wasRebuilt decider node srcs result Nothing signature
                             if result then
                                 return $ Done node result_env [] changed
                             else
@@ -150,7 +151,7 @@ build settings ruleset env goal = withDeciderContext "honsign.sqlite" \decider -
                             let (is_success, value) = case result of
                                     ResultFailure -> (False, Nothing)
                                     EvalResult a -> (True, Just $ toStrict $ encode a)
-                            changed <- wasRebuilt decider node is_success value signature
+                            changed <- wasRebuilt decider node srcs is_success value signature
                             case result of
                                 ResultFailure -> returnFail
                                 _             -> return $ Done node result_env implicit changed
