@@ -110,7 +110,6 @@ build settings ruleset env goal = withDeciderContext "honsign.sqlite" \decider -
                     let implicit_deps = map ((.target) &&& (filter ((==node) . fst) . (.implicit))) $
                             filter (not . null . (.implicit)) $
                             filter ((/=Unchanged) . (.changed)) done
-                    updateImplicitDeps decider implicit_deps
                     case task of
                         Nothing -> returnUpToDate source_env []
                         Just t  -> do
@@ -152,6 +151,8 @@ build settings ruleset env goal = withDeciderContext "honsign.sqlite" \decider -
                                     ResultFailure -> (False, Nothing)
                                     EvalResult a -> (True, Just $ toStrict $ encode a)
                             changed <- wasRebuilt decider node srcs is_success value signature
+                            when is_success do
+                                updateImplicitDeps decider node implicit
                             case result of
                                 ResultFailure -> returnFail
                                 _             -> return $ Done node result_env implicit changed

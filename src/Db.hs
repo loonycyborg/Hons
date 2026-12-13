@@ -55,10 +55,11 @@ deriving instance Eq Nodes
 
 data ImplicitDepsT f =
     ImplicitDeps
-    { source                   :: PrimaryKey NodesT f
-    , implicit_dep_target_type :: Columnar f T.Text
-    , implicit_dep_target_name :: Columnar f T.Text
-    , implicit_dep             :: PrimaryKey NodesT f
+    { scanner       :: PrimaryKey NodesT f
+    , target_type   :: Columnar f T.Text
+    , target_name   :: Columnar f T.Text
+    , implicit_type :: Columnar f T.Text
+    , implicit_name :: Columnar f T.Text
     } deriving (Generic, Beamable)
 
 instance Table ImplicitDepsT where
@@ -110,11 +111,13 @@ setupSchema conn = do
 
     execute_ conn [sql|
         create table if not exists implicit_deps(
-            source__id INTEGER NOT NULL REFERENCES nodes(id),
-            implicit_dep__id INTEGER NOT NULL REFERENCES nodes(id),
-            implicit_dep_target_type VARCHAR NOT NULL,
-            implicit_dep_target_name VARCHAR NOT NULL
-        )
+            scanner__id INTEGER NOT NULL REFERENCES nodes(id),
+            target_type VARCHAR NOT NULL,
+            target_name VARCHAR NOT NULL,
+            implicit_type VARCHAR NOT NULL,
+            implicit_name VARCHAR NOT NULL,
+            PRIMARY KEY (scanner__id, target_type,  target_name, implicit_type, implicit_name)
+        ) WITHOUT ROWID
     |]
 
     execute_ conn [sql|
@@ -129,8 +132,7 @@ setupSchema conn = do
     execute_ conn "create unique index if not exists node_archive_index on nodes (generation, type, name)"
     execute_ conn "create index if not exists node_persistent_index on nodes (persistent_id)"
 
-    execute_ conn "create index if not exists impdep_sources on implicit_deps (source__id)"
-    execute_ conn "create unique index if not exists impdeps on implicit_deps (source__id, implicit_dep_target_type, implicit_dep_target_name, implicit_dep__id)"
+    execute_ conn "create index if not exists impdep_scanner on implicit_deps (scanner__id)"
 
     execute_ conn "create index if not exists target_dep_index on dependencies (target__id)"
     execute_ conn "create index if not exists source_dep_index on dependencies (source__id)"
@@ -213,25 +215,22 @@ updateNodeInfo conn prevNodeInfo exists value timestamp signature taskSignature 
                 ]
         return result
 
-insertImplicitDeps :: Connection -> [(Int32, [((T.Text, T.Text), Int32)])] -> IO ()
-insertImplicitDeps conn imps = do
-    let rows_for_node (i, is) = map (\((tt, tn), s) -> ImplicitDeps (NodeId i) tt tn (NodeId s)) is
-    let rows = concatMap rows_for_node imps
+insertImplicitDeps :: Connection -> Nodes -> [((T.Text, T.Text), (T.Text, T.Text))] -> IO ()
+insertImplicitDeps conn scanner imps = do
+    let rows = fmap (\((tt, tn), (dt, dn)) -> ImplicitDeps (NodeId scanner.nodeId) tt tn dt dn) imps
 
     runBeamSqlite conn do
         runInsert do
             insertOnConflict nodeMetaData.implicit_deps (insertValues rows) anyConflict onConflictDoNothing
 
-selectImplicitDeps :: Connection -> Int32 -> IO [((T.Text, T.Text), (T.Text, T.Text))]
+selectImplicitDeps :: Connection -> Nodes -> IO [((T.Text, T.Text), (T.Text, T.Text))]
 selectImplicitDeps conn nid = do
     runBeamSqlite conn do
         runSelectReturningList $
             select do
                 implicit <- all_ nodeMetaData.implicit_deps
-                guard_ (val_ (NodeId nid) ==. implicit.source)
-                ni <- all_ nodeMetaData.nodes
-                guard_ (references_ implicit.implicit_dep ni)
-                return ((implicit.implicit_dep_target_type, implicit.implicit_dep_target_name), (ni.nodeType, ni.name))
+                guard_ (val_ (NodeId nid.nodeId) ==. implicit.scanner)
+                return ((implicit.target_type, implicit.target_name), (implicit.implicit_type, implicit.implicit_name))
 
 insertDependencies :: Connection -> Nodes -> [Nodes] -> IO ()
 insertDependencies conn ni snis =

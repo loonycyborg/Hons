@@ -177,18 +177,16 @@ updateDb context node prevNode newMetadata newTaskMetadata = do
         Just ni -> updateNodeInfo context.conn ni          (dbExists newMetadata) result (dbTimestamp newMetadata) (dbSignature newMetadata) task_signature status
     updateNodeInfoCache context node $ Just ni
 
-updateImplicitDeps :: DeciderContext -> [(Node, [(Node, Node)])] -> IO()
-updateImplicitDeps decider imps = do
-    cache <- readIORef decider.dbCache
-    let ids = map (bimap lookup_item (map (bimap dbName lookup_item))) imps
-        lookup_item = (.nodeId) . fromMaybe (error msg) . join . flip HM.lookup cache
-        msg = "Failed to find node in database"
-    insertImplicitDeps decider.conn ids
+updateImplicitDeps :: DeciderContext -> Node -> [(Node, Node)] -> IO()
+updateImplicitDeps decider scanner imps = do
+    Just scanner_ni <- getNodeInfoCached decider scanner
+    let ids = map (bimap dbName dbName) imps
+    insertImplicitDeps decider.conn scanner_ni ids
 
 reuseImplicitDeps :: DeciderContext -> Node -> IO [(Node, Node)]
 reuseImplicitDeps decider node = do
     Just ni <- getNodeInfoCached decider node
-    map (join bimap fromDbName) <$> selectImplicitDeps decider.conn ni.nodeId
+    map (join bimap fromDbName) <$> selectImplicitDeps decider.conn ni
 
 hashSignature :: [B.ByteString] -> Maybe B.ByteString
 hashSignature []    = Nothing
