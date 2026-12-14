@@ -19,20 +19,21 @@ import Database.Beam
 import Database.Beam.Migrate
 import Database.Beam.Migrate.Simple
 import Database.Beam.Sqlite.Migrate
-import Database.Beam.Backend.SQL.BeamExtensions ( runInsertReturningList, BeamHasInsertOnConflict (..) )
+import Database.Beam.Backend.SQL.BeamExtensions ( runInsertReturningList, BeamHasInsertOnConflict (..), SqlSerial(..) )
 import Database.SQLite.Simple
 import Database.SQLite.Simple.QQ
 import Language.Haskell.TH (Extension(DeriveAnyClass))
-import Data.Int (Int32, Int64)
+import Data.Int (Int64)
 import qualified Data.HashSet as HS
 import qualified Data.Text as T
 import System.Directory (removeFile, doesFileExist)
 import Control.Monad (when)
+import Data.Coerce (coerce)
 import System.Posix (modificationTimeHiRes, getFileStatus)
 
 data NodesT f
     = Nodes
-    { nodeId         :: Columnar f Int32
+    { nodeId         :: Columnar f (SqlSerial Int64)
     , persistent_id  :: Columnar f Int64
     , generation     :: Columnar f Int64
     , nodeType       :: Columnar f T.Text
@@ -46,7 +47,7 @@ data NodesT f
     deriving (Generic, Beamable)
 
 instance Table NodesT where
-    data PrimaryKey NodesT f = NodeId (Columnar f Int32) deriving (Generic, Beamable)
+    data PrimaryKey NodesT f = NodeId (Columnar f (SqlSerial Int64)) deriving (Generic, Beamable)
     primaryKey = NodeId <$> (.nodeId)
 
 type Nodes = NodesT Identity
@@ -95,7 +96,7 @@ nodeMetaData = unCheckDatabase nodeMetaDataChecked
 setupSchema conn = do
     execute_ conn [sql|
         create table if not exists nodes(
-            id INTEGER PRIMARY KEY NOT NULL,
+            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
             persistent_id BIGINT NOT NULL,
             generation BIGINT NOT NULL,
             type VARCHAR NOT NULL,
@@ -245,12 +246,12 @@ insertDependencies conn ni snis =
                 insertValues $ map (Dependencies (NodeId ni.nodeId) . NodeId . (.nodeId)) snis)
                 anyConflict onConflictDoNothing
 
-findObsoleteDependencies :: Connection -> Nodes -> [Nodes] -> IO (HS.HashSet Int32)
+findObsoleteDependencies :: Connection -> Nodes -> [Nodes] -> IO (HS.HashSet Int64)
 findObsoleteDependencies conn ni snis = if null snis then pure HS.empty else do
-    prev_deps <- runBeamSqlite conn do
+    prev_deps <- coerce <$> runBeamSqlite conn do
         runSelectReturningList do
             select do
                 Dependencies (NodeId target) (NodeId source) <- all_ nodeMetaData.dependencies
                 guard_ $ target ==. val_ ni.nodeId
                 return source
-    return $ HS.fromList (fmap (.nodeId) snis) `HS.difference` HS.fromList prev_deps
+    return $ HS.fromList (fmap (unSerial . (.nodeId)) snis) `HS.difference` HS.fromList prev_deps
