@@ -238,8 +238,9 @@ insertDependencies conn ni snis =
         runDelete do
             delete nodeMetaData.dependencies \(Dependencies (NodeId nid) _) -> nid ==. val_ ni.nodeId
         runInsert do
-            insert nodeMetaData.dependencies do
-                insertValues $ map (Dependencies (NodeId ni.nodeId) . NodeId . (.nodeId)) snis
+            insertOnConflict nodeMetaData.dependencies (do
+                insertValues $ map (Dependencies (NodeId ni.nodeId) . NodeId . (.nodeId)) snis)
+                anyConflict onConflictDoNothing
 
 findObsoleteDependencies :: Connection -> Nodes -> [Nodes] -> IO (HS.HashSet Int32)
 findObsoleteDependencies conn ni snis = if null snis then pure HS.empty else do
