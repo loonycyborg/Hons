@@ -145,10 +145,11 @@ setupSchema conn = do
                 liftIO $ mapM print predicates
                 fail "Beam and SQL schemes don't match!"
 
+openDb :: FilePath -> IO Connection
 openDb filename = do
     existed <- doesFileExist filename
     conn <- open filename
-    runBeamSqlite conn do
+    conn <- runBeamSqlite conn do
         result <- verifySchema migrationBackend nodeMetaDataChecked
         case result of
             VerificationSucceeded -> return conn
@@ -159,6 +160,8 @@ openDb filename = do
                 removeFile filename
                 conn <- open filename
                 setupSchema conn
+    execute_ conn "PRAGMA foreign_keys = ON;"
+    return conn
 
 getNodeInfo :: Connection -> T.Text -> T.Text -> IO (Maybe Nodes)
 getNodeInfo conn nodeType name = do
