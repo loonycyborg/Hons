@@ -36,7 +36,7 @@ library
     deriving-aeson >= 0.2.7,
     algebraic-graphs >=0.7,
     async,
-    base,
+    base >= 4.20 && < 4.22,
     binary,
     bytestring,
     containers,
