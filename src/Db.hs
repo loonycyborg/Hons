@@ -24,6 +24,7 @@ import Database.SQLite.Simple
 import Database.SQLite.Simple.QQ
 import Language.Haskell.TH (Extension(DeriveAnyClass))
 import Data.Int (Int64)
+import Data.Bifunctor (bimap)
 import qualified Data.HashSet as HS
 import qualified Data.Text as T
 import System.Directory (removeFile, doesFileExist)
@@ -31,13 +32,34 @@ import Control.Monad (when)
 import Data.Coerce (coerce)
 import System.Posix (modificationTimeHiRes, getFileStatus)
 
+import Node
+
+data DbNodeT f
+    = DbNode
+    { ty   :: Columnar f T.Text
+    , name :: Columnar f T.Text
+    } deriving (Generic, Beamable)
+type DbNode = DbNodeT Identity
+deriving instance Show DbNode
+deriving instance Eq DbNode
+
+dbToNode :: DbNode -> Node
+dbToNode (DbNode ty name) = case ty of
+    "fs"    -> mkFsNodeFromString $ T.unpack name
+    "value" -> mkValue $ T.unpack name
+
+nodeToDb :: Node -> DbNode
+nodeToDb node@(FsNode _) = DbNode "fs" (T.pack $ nodePathString node)
+nodeToDb (ValueNode name ty) = case ty == mkUnitTyHolder of
+    True  -> DbNode "value" (T.pack name)
+    False -> error "Caching typed nodes not supported yet"
+
 data NodesT f
     = Nodes
     { nodeId         :: Columnar f (SqlSerial Int64)
     , persistent_id  :: Columnar f Int64
     , generation     :: Columnar f Int64
-    , nodeType       :: Columnar f T.Text
-    , name           :: Columnar f T.Text
+    , node           :: DbNodeT  f
     , existed        :: Columnar f Bool
     , value          :: Columnar f (Maybe B.ByteString)
     , timestamp      :: Columnar f Int64
@@ -56,11 +78,9 @@ deriving instance Eq Nodes
 
 data ImplicitDepsT f =
     ImplicitDeps
-    { scanner       :: PrimaryKey NodesT f
-    , target_type   :: Columnar f T.Text
-    , target_name   :: Columnar f T.Text
-    , implicit_type :: Columnar f T.Text
-    , implicit_name :: Columnar f T.Text
+    { scanner  :: PrimaryKey NodesT f
+    , target   :: DbNodeT f
+    , implicit :: DbNodeT f
     } deriving (Generic, Beamable)
 
 instance Table ImplicitDepsT where
@@ -93,14 +113,15 @@ nodeMetaDataChecked = defaultMigratableDbSettings
 nodeMetaData :: DatabaseSettings Sqlite NodeMetaData
 nodeMetaData = unCheckDatabase nodeMetaDataChecked
 
+setupSchema :: Connection -> IO Connection
 setupSchema conn = do
     execute_ conn [sql|
         create table if not exists nodes(
             id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
             persistent_id BIGINT NOT NULL,
             generation BIGINT NOT NULL,
-            type VARCHAR NOT NULL,
-            name VARCHAR NOT NULL,
+            node__ty VARCHAR NOT NULL,
+            node__name VARCHAR NOT NULL,
             existed BOOLEAN NOT NULL,
             value BLOB,
             timestamp BIGINT NOT NULL,
@@ -113,11 +134,11 @@ setupSchema conn = do
     execute_ conn [sql|
         create table if not exists implicit_deps(
             scanner__id INTEGER NOT NULL REFERENCES nodes(id),
-            target_type VARCHAR NOT NULL,
-            target_name VARCHAR NOT NULL,
-            implicit_type VARCHAR NOT NULL,
-            implicit_name VARCHAR NOT NULL,
-            PRIMARY KEY (scanner__id, target_type,  target_name, implicit_type, implicit_name)
+            target__ty VARCHAR NOT NULL,
+            target__name VARCHAR NOT NULL,
+            implicit__ty VARCHAR NOT NULL,
+            implicit__name VARCHAR NOT NULL,
+            PRIMARY KEY (scanner__id, target__ty,  target__name, implicit__ty, implicit__name)
         ) WITHOUT ROWID
     |]
 
@@ -129,8 +150,8 @@ setupSchema conn = do
         ) WITHOUT ROWID
     |]
 
-    execute_ conn "create index if not exists node_identity_index on nodes (type, name)"
-    execute_ conn "create unique index if not exists node_archive_index on nodes (generation, type, name)"
+    execute_ conn "create index if not exists node_identity_index on nodes (node__ty, node__name)"
+    execute_ conn "create unique index if not exists node_archive_index on nodes (generation, node__ty, node__name)"
     execute_ conn "create index if not exists node_persistent_index on nodes (persistent_id)"
 
     execute_ conn "create index if not exists impdep_scanner on implicit_deps (scanner__id)"
@@ -164,21 +185,21 @@ openDb filename = do
     execute_ conn "PRAGMA foreign_keys = ON;"
     return conn
 
-getNodeInfo :: Connection -> T.Text -> T.Text -> IO (Maybe Nodes)
-getNodeInfo conn nodeType name = do
+getNodeInfo :: Connection -> Node -> IO (Maybe Nodes)
+getNodeInfo conn node = do
     r <- runBeamSqlite conn do
         runSelectReturningList $
             select do
                 limit_ 1 $ orderBy_ (desc_ . (.generation)) do
-                    node <- all_ nodeMetaData.nodes
-                    guard_ (val_ name ==. node.name &&. val_ nodeType ==. node.nodeType)
-                    return node
+                    metadata <- all_ nodeMetaData.nodes
+                    guard_ (val_ (nodeToDb node) ==. metadata.node)
+                    return metadata
     return case r of
         [n] -> Just n
         []   -> Nothing
 
-initNodeInfo :: Connection -> T.Text -> T.Text -> Bool -> Maybe B.ByteString -> Int64 -> B.ByteString -> Maybe B.ByteString -> Maybe Bool -> IO Nodes
-initNodeInfo conn nodeType name exists value timestamp signature taskSignature taskStatus = do
+initNodeInfo :: Connection -> Node -> Bool -> Maybe B.ByteString -> Int64 -> B.ByteString -> Maybe B.ByteString -> Maybe Bool -> IO Nodes
+initNodeInfo conn node exists value timestamp signature taskSignature taskStatus = do
     runBeamSqlite conn do
         Just next_persistent_id <- runSelectReturningOne $ select do
             aggregate_ (\node -> maybe_ 0 (+1) (max_ node.persistent_id)) $ all_ nodeMetaData.nodes
@@ -188,8 +209,7 @@ initNodeInfo conn nodeType name exists value timestamp signature taskSignature t
                     default_
                     (val_ next_persistent_id)
                     0
-                    (val_ nodeType)
-                    (val_ name)
+                    (val_ $ nodeToDb node)
                     (val_ exists)
                     (val_ value)
                     (val_ timestamp)
@@ -208,8 +228,7 @@ updateNodeInfo conn prevNodeInfo exists value timestamp signature taskSignature 
                     default_
                     (val_ prevNodeInfo.persistent_id)
                     (val_ prevNodeInfo.generation + 1)
-                    (val_ prevNodeInfo.nodeType)
-                    (val_ prevNodeInfo.name)
+                    (val_ prevNodeInfo.node)
                     (val_ exists)
                     (val_ value)
                     (val_ timestamp)
@@ -219,22 +238,22 @@ updateNodeInfo conn prevNodeInfo exists value timestamp signature taskSignature 
                 ]
         return result
 
-insertImplicitDeps :: Connection -> Nodes -> [((T.Text, T.Text), (T.Text, T.Text))] -> IO ()
+insertImplicitDeps :: Connection -> Nodes -> [(Node, Node)] -> IO ()
 insertImplicitDeps conn scanner imps = do
-    let rows = fmap (\((tt, tn), (dt, dn)) -> ImplicitDeps (NodeId scanner.nodeId) tt tn dt dn) imps
+    let rows = fmap (uncurry (ImplicitDeps (NodeId scanner.nodeId)) . bimap nodeToDb nodeToDb) imps
 
     runBeamSqlite conn do
         runInsert do
             insertOnConflict nodeMetaData.implicit_deps (insertValues rows) anyConflict onConflictDoNothing
 
-selectImplicitDeps :: Connection -> Nodes -> IO [((T.Text, T.Text), (T.Text, T.Text))]
+selectImplicitDeps :: Connection -> Nodes -> IO [(Node, Node)]
 selectImplicitDeps conn nid = do
-    runBeamSqlite conn do
+    map (bimap dbToNode dbToNode) <$> runBeamSqlite conn do
         runSelectReturningList $
             select do
                 implicit <- all_ nodeMetaData.implicit_deps
                 guard_ (val_ (NodeId nid.nodeId) ==. implicit.scanner)
-                return ((implicit.target_type, implicit.target_name), (implicit.implicit_type, implicit.implicit_name))
+                return (implicit.target, implicit.implicit)
 
 insertDependencies :: Connection -> Nodes -> [Nodes] -> IO ()
 insertDependencies conn ni snis =

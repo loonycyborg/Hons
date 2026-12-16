@@ -72,24 +72,14 @@ withDeciderContext dbFile = bracket
         DeciderContext cache <$> openDb dbFile
     do close . (.conn)
 
-dbName :: Node -> (T.Text, T.Text)
-dbName (FsNode path) = unsafePerformIO do
-                         p <- decodeFS path
-                         pure (T.pack "fs",    T.pack p)
-dbName (ValueNode name (ValueTyHolder t)) = (T.pack "value", T.pack name <> T.pack (valueTypeSuffix t))
-
-fromDbName :: (T.Text, T.Text) -> Node
-fromDbName ("fs", name) = mkFsNodeFromString $ T.unpack name
-fromDbName ("value", name) = mkValue $ T.unpack name
-
 fromDb :: Nodes -> MetaData
-fromDb (Nodes _ _ _ nodeType name existed value timestamp signature _ _)
+fromDb (Nodes _ _ _ (DbNode nodeType _) existed value timestamp signature _ _)
     | nodeType == T.pack "value" = ValMetaData signature
     | not existed                = Nonexistent
     | otherwise                  = MetaData timestamp signature
 
 fromDbTask :: Nodes -> Maybe TaskMetaData
-fromDbTask (Nodes _ _ _ _ _ _ result _ _ task_signature task_status) = TaskMetaData <$> task_status <*> Just result <*> Just task_signature
+fromDbTask (Nodes _ _ _ _ _ result _ _ task_signature task_status) = TaskMetaData <$> task_status <*> Just result <*> Just task_signature
 
 data Ruling = Unchanged | Changed deriving (Show, Eq)
 
@@ -146,8 +136,7 @@ getNodeInfoCached context node = do
     case cached of
         Just ni -> return ni
         Nothing -> do
-            let (dbtype, name) = dbName node
-            ni <- getNodeInfo context.conn dbtype name
+            ni <- getNodeInfo context.conn node
             updateNodeInfoCache context node ni
             return ni
 
@@ -172,21 +161,19 @@ updateDb context node prevNode newMetadata newTaskMetadata = do
             Just (TaskMetaData s r t) -> (t, Just s, r)
             Nothing -> (Nothing, Nothing, Nothing)
     ni <- case prevNode of
-        Nothing -> initNodeInfo   context.conn dbtype name (dbExists newMetadata) result (dbTimestamp newMetadata) (dbSignature newMetadata) task_signature status
-                    where (dbtype, name) = dbName node
-        Just ni -> updateNodeInfo context.conn ni          (dbExists newMetadata) result (dbTimestamp newMetadata) (dbSignature newMetadata) task_signature status
+        Nothing -> initNodeInfo   context.conn node (dbExists newMetadata) result (dbTimestamp newMetadata) (dbSignature newMetadata) task_signature status
+        Just ni -> updateNodeInfo context.conn ni   (dbExists newMetadata) result (dbTimestamp newMetadata) (dbSignature newMetadata) task_signature status
     updateNodeInfoCache context node $ Just ni
 
 updateImplicitDeps :: DeciderContext -> Node -> [(Node, Node)] -> IO()
 updateImplicitDeps decider scanner imps = do
     Just scanner_ni <- getNodeInfoCached decider scanner
-    let ids = map (bimap dbName dbName) imps
-    insertImplicitDeps decider.conn scanner_ni ids
+    insertImplicitDeps decider.conn scanner_ni imps
 
 reuseImplicitDeps :: DeciderContext -> Node -> IO [(Node, Node)]
 reuseImplicitDeps decider node = do
     Just ni <- getNodeInfoCached decider node
-    map (join bimap fromDbName) <$> selectImplicitDeps decider.conn ni
+    selectImplicitDeps decider.conn ni
 
 hashSignature :: [B.ByteString] -> Maybe B.ByteString
 hashSignature []    = Nothing
