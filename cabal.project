@@ -3,6 +3,9 @@ packages:
 
 write-ghc-environment-files: always
 
+package *
+  ghc-options: -dynamic-too
+
 if impl(ghc >= 9.14.0)
     allow-newer:
         typerep-map:base
