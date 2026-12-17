@@ -82,7 +82,7 @@ main = defaultErrorHandler defaultFatalMessager defaultFlushOut do
         honstruct <- lookupModule (mkModuleName "Honstruct") Nothing
         setContext [ IIModule honstruct ]
 #else
-	setContext [ IIModule $ mkModuleName "Honstruct" ]
+        setContext [ IIModule $ mkModuleName "Honstruct" ]
 #endif
         v <- compileExpr "projectHolder"
         liftIO $ doBuild taskmaster_settings invoc_settings.cmdlineTargets $ unsafeCoerce v
