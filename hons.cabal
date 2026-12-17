@@ -36,7 +36,7 @@ library
     deriving-aeson >= 0.2.7,
     algebraic-graphs >=0.7,
     async,
-    base >= 4.20 && < 4.22,
+    base >= 4.20 && < 4.23,
     binary,
     bytestring,
     containers,
@@ -59,7 +59,7 @@ library
     text,
     time,
     transformers,
-    typerep-map,
+    typerep-map ^>= 0.7,
     unix >=2.8.5.1,
     unordered-containers,
 

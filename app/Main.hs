@@ -1,4 +1,4 @@
-{-# LANGUAGE BlockArguments, GADTs #-}
+{-# LANGUAGE BlockArguments, GADTs, CPP #-}
 import GHC
 import GHC.Data.StringBuffer
 import GHC.Paths ( libdir )
@@ -78,7 +78,12 @@ main = defaultErrorHandler defaultFatalMessager defaultFlushOut do
         let target = Target (TargetFile script_file Nothing) True dflags.homeUnitId_ src
         setTargets [target]
         load LoadAllTargets
-        setContext [ IIModule $ mkModuleName "Honstruct" ]
+#if MIN_VERSION_ghc(9,14,0)
+        honstruct <- lookupModule (mkModuleName "Honstruct") Nothing
+        setContext [ IIModule honstruct ]
+#else
+	setContext [ IIModule $ mkModuleName "Honstruct" ]
+#endif
         v <- compileExpr "projectHolder"
         liftIO $ doBuild taskmaster_settings invoc_settings.cmdlineTargets $ unsafeCoerce v
 
