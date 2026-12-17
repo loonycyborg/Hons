@@ -2,3 +2,7 @@ packages:
     hons.cabal
 
 write-ghc-environment-files: always
+
+if impl(ghc >= 9.14.0)
+    allow-newer:
+        typerep-map:base
