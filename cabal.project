@@ -4,7 +4,8 @@ packages:
 write-ghc-environment-files: always
 
 package *
-  ghc-options: -dynamic-too
+  shared: True
+  executable-dynamic: True
 
 if impl(ghc >= 9.14.0)
     allow-newer:
