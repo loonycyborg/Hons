@@ -27,10 +27,13 @@ import Data.Int (Int64)
 import Data.Bifunctor (bimap)
 import qualified Data.HashSet as HS
 import qualified Data.Text as T
+import qualified Data.Text.Short as TS
+import qualified Data.Text.Short.Unsafe as TSU
 import System.Directory (removeFile, doesFileExist)
 import Control.Monad (when)
 import Data.Coerce (coerce)
 import System.Posix (modificationTimeHiRes, getFileStatus)
+import System.OsString.Internal.Types (OsString (..), PosixString (..))
 
 import Node
 
@@ -43,13 +46,19 @@ type DbNode = DbNodeT Identity
 deriving instance Show DbNode
 deriving instance Eq DbNode
 
+-- | Convert the database representation of a node directly to 'Node'.
+-- Uses unsafe string conversions under assumption that it reads
+-- nodes written there previously by 'nodeToDb' thus no string encoding
+-- or path canonicalization is needed
 dbToNode :: DbNode -> Node
 dbToNode (DbNode ty name) = case ty of
-    "fs"    -> mkFsNodeFromString $ T.unpack name
+    "fs"    -> FsNode $ OsString $ PosixString $ TS.toShortByteString $ TS.fromText $ name
     "value" -> mkValue $ T.unpack name
 
+-- | Convert a 'Node' value to its database representation.
+-- Uses unsafe string conversions between 'OsPath' and 'Text' since it's a hot code path
 nodeToDb :: Node -> DbNode
-nodeToDb node@(FsNode _) = DbNode "fs" (T.pack $ nodePathString node)
+nodeToDb (FsNode name) = DbNode "fs" (TS.toText $ TSU.fromShortByteStringUnsafe $ getPosixString $ coerce $ name)
 nodeToDb (ValueNode name ty) = case ty == mkUnitTyHolder of
     True  -> DbNode "value" (T.pack name)
     False -> error "Caching typed nodes not supported yet"
