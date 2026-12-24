@@ -48,7 +48,7 @@ Nonexistent    `nodeChanged` Nonexistent                           = Unchanged
 _              `nodeChanged` _                                     = Changed
 
 skipsDbUpdate :: MetaData -> MetaData -> Bool
-skipsDbUpdate (MetaData _ s1)  (MetaData _ s2)  | s1 == s2 = True
+skipsDbUpdate (MetaData t1 _)  (MetaData t2 _)  | t1 == t2 = True
 skipsDbUpdate (ValMetaData s1) (ValMetaData s2) | s1 == s2 = True
 skipsDbUpdate Nonexistent      Nonexistent                 = True
 skipsDbUpdate _                _                           = False
