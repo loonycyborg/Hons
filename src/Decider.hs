@@ -32,7 +32,7 @@ data DeciderContext = DeciderContext {
 }
 
 data MetaData where
-    MetaData    :: { timestamp :: Int64, signature :: B.ByteString } -> MetaData
+    MetaData    :: { timestamp :: Int64, signature :: ~B.ByteString } -> MetaData
     ValMetaData :: { signature :: B.ByteString } -> MetaData
     Nonexistent :: {} -> MetaData
     deriving (Eq, Show)

@@ -70,6 +70,7 @@ library
   default-extensions:
     NoFieldSelectors
     OverloadedRecordDot
+    StrictData
 
 executable hons
   main-is: Main.hs
@@ -97,6 +98,7 @@ executable hons
   default-extensions:
     NoFieldSelectors
     OverloadedRecordDot
+    StrictData
 
 test-suite hons-test
   default-language: GHC2021
